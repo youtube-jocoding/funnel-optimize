@@ -2,6 +2,8 @@
   "project": {
     "name": "your-project",
     "framework": "react",
+    "url_pattern": "yoursite\\.com",
+    "_url_pattern_note": "optional — replay-analysis filter: only sessions whose start_url matches this regex (case-insensitive) are analyzed. Omit to analyze all sessions",
     "north_star": {
       "metric": "weekly_paid_users",
       "target": "growth",
@@ -35,6 +37,21 @@
   ],
   "funnel": {
     "steps": ["$pageview", "result_view", "payment_completed"]
+  },
+  "revenue_truth": {
+    "event": "payment_completed",
+    "source_property": "source",
+    "source_value": "server_webhook",
+    "_note": "optional — when the revenue event fires from multiple sources (client proxy + server webhook): decision queries (funnel/KPI/variants) count the event only when properties[source_property]=source_value (server emission = the real revenue). All three keys required to activate"
+  },
+  "i18n": {
+    "primary_locale": "ko",
+    "primary_script_regex": "[가-힣]",
+    "_note": "optional — the replay layout audit's i18n_leak check: if the page lang is NOT primary_locale but visible text matches primary_script_regex, report a high-severity defect. Skipped if either key is missing"
+  },
+  "replay": {
+    "prompt_context": "A web app where users complete a short test and can share the result or purchase a premium report.",
+    "_note": "optional — free-text product description injected into the replay vision-analysis (analyze-replays) prompt (key offers/prices welcome). Combined with project.name, funnel.steps, and optimization_targets[].kpi to build the prompt"
   },
   "guardrails": {
     "no_dark_patterns": true,

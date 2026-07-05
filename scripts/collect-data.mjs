@@ -43,6 +43,20 @@ async function main() {
   const state = loadState();
   const dateFilter = `timestamp >= now() - toIntervalDay(${DAYS})`;
 
+  // Revenue-truth filter (optional): some products emit their revenue event from
+  // more than one source (e.g. a legacy client-side proxy AND a server-side
+  // payment webhook), and only the server-attributed fire is real revenue —
+  // client fires can massively pollute the P0 metric (free tester runs, retries).
+  // When config.revenue_truth = { event, source_property, source_value } is fully
+  // set, the decision queries (funnel, KPI, experiment variants) count that event
+  // ONLY when properties[source_property] equals source_value. The raw
+  // event_summary and device_breakdown intentionally stay unfiltered for
+  // diagnostics. Without the config key, behavior is unchanged.
+  const rt = config.revenue_truth || {};
+  const REVENUE_TRUTH = (rt.event && rt.source_property && rt.source_value)
+    ? `(event != '${rt.event}' OR properties.${rt.source_property} = '${rt.source_value}')`
+    : '1 = 1';
+
   // 1. Core funnel metrics
   console.log('1/4 Collecting funnel metrics...');
   const funnelQueries = {
@@ -55,6 +69,7 @@ async function main() {
           FROM events
           WHERE event IN (${steps})
             AND ${dateFilter}
+            AND ${REVENUE_TRUTH}
           GROUP BY event
         `;
       })(),
@@ -91,6 +106,7 @@ async function main() {
         SELECT event, count() as cnt, uniq(distinct_id) as users
         FROM events
         WHERE event IN (${allEvents}) AND ${dateFilter} ${deviceWhere}
+          AND ${REVENUE_TRUTH}
         GROUP BY event
       `,
     };
@@ -267,6 +283,7 @@ async function main() {
           AND (properties.${flagProp} IS NOT NULL OR properties.experiment_variant IS NOT NULL)
           AND event IN (${config.optimization_targets.map(t =>
             [t.impression_event, ...t.click_events].map(e => `'${e}'`)).flat().join(', ')})
+          AND ${REVENUE_TRUTH}
         GROUP BY variant, event
         ORDER BY variant, event
       `,

@@ -1,7 +1,7 @@
 {
   "name": "funnel-optimize",
-  "version": "0.1.1",
-  "description": "AI-driven funnel optimization for product teams. Triple-agent A/B test design, DAU-aware experiment windows, accumulated learning. PostHog-powered.",
+  "version": "0.2.0",
+  "description": "AI-driven product & funnel optimization: an always-on session-replay repair loop (deterministic layout audit + Gemini vision) plus gated Triple-Agent A/B design (Claude + Codex + Gemini). Six gates, real-revenue ship decisions, DAU-aware experiment windows, accumulated learning. PostHog-powered.",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -15,16 +15,24 @@
     "archive": "node scripts/archive.mjs",
     "dashboard": "node scripts/render-dashboard.mjs",
     "orchestrate": "bash scripts/orchestrate-triple-agent.sh",
+    "audit-replays": "node scripts/audit-replays.mjs",
+    "analyze-replays": "node scripts/analyze-replays.mjs",
     "test": "node --test scripts/render-dashboard.test.mjs"
   },
+  "optionalDependencies": {
+    "playwright-core": "^1.45.0"
+  },
   "keywords": [
-    "funnel",
     "ab-testing",
-    "posthog",
     "claude-code",
-    "growth",
     "experimentation",
-    "kpi"
+    "funnel",
+    "growth",
+    "kpi",
+    "posthog",
+    "rrweb",
+    "session-replay",
+    "ux-audit"
   ],
   "repository": {
     "type": "git",

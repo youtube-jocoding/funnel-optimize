@@ -131,6 +131,39 @@ This lets `collect-data.mjs` compute Checkout Error Rate.
 POSTHOG_HOST=https://eu.i.posthog.com
 ```
 
+Note: the replay API uses a **separate** host env (`POSTHOG_APP_HOST`, default
+`https://us.posthog.com`) from the query API (`POSTHOG_HOST`).
+
+### Server-side revenue truth (v0.2.0 — recommended)
+
+```json
+"revenue_truth": {
+  "event": "payment_completed",
+  "source_property": "source",
+  "source_value": "stripe_webhook"
+}
+```
+
+When set, decision queries (funnel / KPI / variant splits) count the revenue event only
+when it carries `properties.{source_property} == source_value` — i.e. only the
+server/webhook emission. This is the pollution-proofing behind gate G1: client-side
+revenue events fire on test runs, previews, and testers (a real deployment measured 89%
+pollution before adding this).
+
+### Phase R (session-replay repair loop) keys (v0.2.0)
+
+```json
+"project": { "url_pattern": "yourdomain\\.com" },
+"i18n": { "primary_locale": "ko", "primary_script_regex": "[가-힣]" },
+"replay": { "prompt_context": "One paragraph: what your product is, its funnel steps, key offers, and anything the vision model should scrutinize." }
+```
+
+- `project.url_pattern` — regex; replay listing keeps only sessions whose start URL matches.
+- `i18n.*` — enables the deterministic `i18n_leak` check: primary-language text rendered
+  on a non-primary-locale page is flagged high-severity. Omit both keys to skip.
+- `replay.prompt_context` — product context injected into the R-2 vision prompt
+  (funnel steps and KPI names are added automatically from config).
+
 ## What you should NOT change without understanding
 
 - `min_sample_size: 500` — going below 200 risks false positives

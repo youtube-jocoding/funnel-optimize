@@ -1,5 +1,22 @@
 # Architecture
 
+## v2: Two tracks + six gates
+
+Since v0.2.0 the pipeline is organized as **two tracks** guarded by **six gates**
+(distilled from 15 real operating cycles — see
+[`skills/funnel-optimize/references/learnings.md`](../skills/funnel-optimize/references/learnings.md)):
+
+- **Track A — replay repair loop (Phase R)**: always on, no gate. Deterministic layout
+  audit + vision analysis + same-day fix & verify. Defects real users hit are always
+  worth fixing — and empirically out-earned experiments.
+- **Track B — experiments (Phases 3–5)**: run only through the gates — G0 sync
+  (analyzed code == deployed code), G1 measurement integrity, G2 bottleneck router
+  (measurement / product defect / demand / funnel mechanics), G3 method fit (sample
+  volume picks randomized A/B vs pre-registered pre/post), G4 ship on real revenue only,
+  G5 judgment-window discipline.
+
+Full procedure: [`skills/funnel-optimize/references/operate-mode.md`](../skills/funnel-optimize/references/operate-mode.md).
+
 ## 7-Phase Pipeline
 
 The pipeline is run on demand (no fixed cadence). Discovery sizes a per-project `experiment_window_days` from your DAU; significance can fire earlier. Each phase has a clear input, output, and decision rule.
@@ -38,8 +55,20 @@ The pipeline is run on demand (no fixed cadence). Discovery sizes a per-project 
 - Evaluate Viral / UGC / Usage / Referral / Collaboration loops
 
 ### Phase 7: Archive + Commit
-- archive.mjs writes a per-cycle report
+- archive.mjs writes a per-cycle report + re-renders dashboard.html
 - git commit + PR (branch `funnel/{flag-key}`)
+
+### Phase R: Session-Replay Repair Loop (always on)
+- **R-1** `audit-replays.mjs`: renders rrweb sessions at each user's recorded viewport,
+  measures the DOM for deterministic defects (midword breaks, control wraps, overflow,
+  tiny tap targets, i18n leaks), tracks **verified-fixed / regression** across runs in
+  `.funnel-state/layout-audit-state.json`. Zero API cost.
+- **R-2** `analyze-replays.mjs`: friction-prioritized sessions → video + high-DPI stills
+  → multimodal LLM (Gemini) for what the DOM can't measure. R-1's measurements are
+  injected into the prompt.
+- **R-3**: triage (artifact table, prod-probe-before-fix) → P0 same-day fix →
+  render-verification matrix → deploy → confirm disappearance next audit.
+- Guide: [`skills/funnel-optimize/references/replay-repair-loop.md`](../skills/funnel-optimize/references/replay-repair-loop.md)
 
 ## Triple-Agent Architecture
 
@@ -101,12 +130,14 @@ The pipeline is run on demand (no fixed cadence). Discovery sizes a per-project 
 ├── experiment-plan.json          # Phase 3 winner
 ├── implementation-summary.json   # Phase 4 output
 ├── patterns.json                 # accumulated learning
+├── layout-audit-state.json       # Phase R-1 regression memory (verified-fixed / regression)
+├── replays/{id}/                 # Phase R artifacts (webm, stills, timeline, defects, analysis)
 └── proposals/
     ├── claude/
     ├── codex/
-    ├── gemini/
+    ├── gemini/                   # (or antigravity/ — any installed CLI agent)
     ├── comparison-result.json    # Layer 1 scores
-    └── next-candidate.json       # 2nd place (preserved for next week)
+    └── next-candidate.json       # 2nd place (preserved for the next cycle)
 ```
 
 ## Code Modules
@@ -125,3 +156,8 @@ The pipeline is run on demand (no fixed cadence). Discovery sizes a per-project 
 | `run-{claude,codex,gemini}-agent.sh` | Per-agent runners |
 | `synthesize-winner.sh` | Layer 2 |
 | `render-dashboard.mjs` | Visual funnel dashboard (HTML output) |
+| `audit-replays.mjs` | Phase R-1 deterministic replay audit + regression tracking |
+| `layout-audit.mjs` | DOM/CSSOM defect measurement library (defect catalog) |
+| `analyze-replays.mjs` | Phase R-2 vision analysis (video + stills → Gemini) |
+| `replay-lib.mjs` | PostHog replay listing/decoding/rendering (rrweb + headless Chromium) |
+| `gemini-video.mjs` | Gemini Files API video-understanding helper |

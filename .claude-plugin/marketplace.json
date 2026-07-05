@@ -6,21 +6,23 @@
   },
   "metadata": {
     "description": "Single-plugin marketplace for funnel-optimize",
-    "version": "0.1.1"
+    "version": "0.2.0"
   },
   "plugins": [
     {
       "name": "funnel-optimize",
       "source": "./",
-      "description": "AI-driven funnel optimization with Triple-Agent A/B test design (Claude + Codex + Gemini). PostHog-powered.",
-      "version": "0.1.1",
+      "description": "AI-driven product & funnel optimization: an always-on session-replay repair loop (deterministic layout audit + Gemini vision) plus gated Triple-Agent A/B design (Claude + Codex + Gemini). Six gates, real-revenue ship decisions, DAU-aware experiment windows, accumulated learning. PostHog-powered.",
+      "version": "0.2.0",
       "category": "growth",
       "tags": [
-        "funnel",
         "ab-testing",
-        "posthog",
         "experimentation",
-        "kpi"
+        "funnel",
+        "kpi",
+        "posthog",
+        "session-replay",
+        "ux-audit"
       ]
     }
   ]

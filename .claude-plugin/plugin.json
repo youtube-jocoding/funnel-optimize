@@ -1,21 +1,23 @@
 {
   "name": "funnel-optimize",
-  "version": "0.1.1",
-  "description": "AI-driven funnel optimization with Triple-Agent A/B test design (Claude + Codex + Gemini). PostHog-powered. DAU-aware experiment windows; winners apply on significance.",
+  "version": "0.2.0",
+  "description": "AI-driven product & funnel optimization: an always-on session-replay repair loop (deterministic layout audit + Gemini vision) plus gated Triple-Agent A/B design (Claude + Codex + Gemini). Six gates, real-revenue ship decisions, DAU-aware experiment windows, accumulated learning. PostHog-powered.",
   "author": {
     "name": "조코딩 JoCoding",
     "url": "https://github.com/youtube-jocoding"
   },
   "keywords": [
-    "funnel-optimization",
     "ab-testing",
-    "posthog",
+    "ai-agents",
     "claude-code",
-    "experimentation",
-    "kpi",
     "conversion-rate-optimization",
+    "experimentation",
+    "funnel-optimization",
+    "kpi",
+    "posthog",
+    "session-replay",
     "triple-agent",
-    "ai-agents"
+    "ux-audit"
   ],
   "homepage": "https://github.com/youtube-jocoding/funnel-optimize",
   "repository": "https://github.com/youtube-jocoding/funnel-optimize",

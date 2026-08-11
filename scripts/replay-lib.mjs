@@ -157,23 +157,45 @@ export async function fetchDecodedEvents(rid) {
   return events;
 }
 
+function privacySafeReplayPath(value) {
+  try {
+    const url = new URL(String(value), 'https://replay.invalid');
+    return url.pathname
+      .replace(/^\/(result|report|compat|s)\/[^/]+/, '/$1/:id')
+      .replace(/\/{2,}/g, '/');
+  } catch {
+    return '(navigation)';
+  }
+}
+
 // ── behavioral timeline (textual context for the vision model, paired with frames) ─
 export function buildTimeline(events) {
   const t0 = events.find(e => e.timestamp)?.timestamp || 0;
   const rel = ts => Math.round(((ts || t0) - t0) / 100) / 10; // seconds, 0.1 precision
   const out = [];
   for (const e of events) {
-    if (e.type === 4 && e.data?.href) out.push({ t: rel(e.timestamp), kind: 'nav', detail: e.data.href });
+    if (e.type === 4 && e.data?.href) out.push({ t: rel(e.timestamp), kind: 'nav', detail: privacySafeReplayPath(e.data.href) });
     if (e.type === 3 && e.data?.source === 2) {                 // MouseInteraction
       const map = { 0: 'mouseup', 1: 'mousedown', 2: 'click', 3: 'contextmenu', 4: 'dblclick', 5: 'focus', 6: 'blur', 7: 'touchstart', 9: 'touchend' };
       out.push({ t: rel(e.timestamp), kind: map[e.data.type] || `mouse${e.data.type}`, detail: `@(${e.data.x},${e.data.y})` });
     }
     if (e.type === 3 && e.data?.source === 5 && e.data?.text != null) out.push({ t: rel(e.timestamp), kind: 'input', detail: '(text entry)' });
     if (e.type === 6 && e.data?.plugin?.includes('console')) {
-      const p = e.data.payload; if (p?.level === 'error') out.push({ t: rel(e.timestamp), kind: 'console.error', detail: String(p.payload?.[0] || '').slice(0, 120) });
+      const p = e.data.payload; if (p?.level === 'error') out.push({ t: rel(e.timestamp), kind: 'console.error', detail: '(message withheld by privacy gate)' });
     }
   }
   return out;
+}
+
+export function assertExternalVideoPrivacy(events) {
+  const serialized = JSON.stringify(events);
+  const unsafe = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|(?:19|20)\d{2}년\s*\d{1,2}월\s*\d{1,2}일|\b01[016789][- .]?\d{3,4}[- .]?\d{4}\b|https?:\/\/[^"\\\s]+[?#][^"\\\s]+/i;
+  if (unsafe.test(serialized)) throw new Error('privacy_gate_rejected');
+  for (const e of events) {
+    if (e.type !== 3 || e.data?.source !== 5 || e.data?.text == null) continue;
+    const value = String(e.data.text);
+    if (value && !/^[*•\s]+$/.test(value)) throw new Error('privacy_gate_rejected');
+  }
 }
 
 // pick frame offsets: clicks + navigations + periodic, deduped & capped
@@ -261,12 +283,33 @@ export async function mountReplayer(events, meta = {}, { dpr = 2 } = {}) {
 }
 
 /**
- * Record the rrweb replay playing in real time → a .webm video file.
- * skipInactive collapses idle gaps so wall-time ≈ active interaction time.
+ * Record the rrweb replay playing → a .webm video file.
+ *
+ * Video time is NOT session time: idle gaps are collapsed and `speed` > 1
+ * compresses everything. That is why a **time map** is written next to the
+ * video (`timemap.json`): playback progress is sampled during recording, so a
+ * timestamp the model reports in video seconds can be translated back to the
+ * real session second — the one that matches PostHog's replay player. See
+ * videoToSession() / describeTimemap().
+ *
+ * Idle collapse is done HERE, deterministically, by jumping playback over
+ * precomputed gaps — rrweb's own `skipInactive` only fast-forwards periods it
+ * classifies as inactive (it looks for the next *user interaction*), so a
+ * session that sits still without interactions replays in full real time. A
+ * 500s stall then costs 500s of wall clock, which is exactly the case replay
+ * analysis cares about most. `maxWallSeconds` is the hard backstop.
+ *
  * This is what gets fed to the vision model (native video understanding,
  * see gemini-video.mjs).
  */
-export async function recordVideo(events, meta, outDir, { maxSeconds = 90, speed = 1 } = {}) {
+export async function recordVideo(events, meta, outDir, {
+  maxSeconds = 90,          // how much SESSION time to render
+  speed = 1,                // rrweb playback speed
+  skipInactive = true,      // collapse idle gaps (see idleCollapseMs)
+  maxWallSeconds = null,    // hard real-time budget; defaults to maxSeconds/speed
+  idleCollapseMs = 5000,    // gaps at least this long get jumped over
+  idleKeepMs = 1200,        // how much of a gap's tail still gets shown
+} = {}) {
   if (!events.length) return null;
   const metaEv = events.find(e => e.type === 4 && e.data?.width);
   const vw = metaEv?.data?.width || meta?.width || 390;
@@ -281,11 +324,12 @@ export async function recordVideo(events, meta, outDir, { maxSeconds = 90, speed
   try {
     const context = await browser.newContext({ viewport: { width: vw, height: vh }, recordVideo: { dir: outDir, size: { width: vw, height: vh } } });
     const page = await context.newPage();
+    const recStart = Date.now();   // playwright starts capturing at page creation
     await page.setContent('<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:0;background:#fff;overflow:hidden}#root,.replayer-wrapper,iframe{margin:0;border:0}.replayer-mouse-tail{display:none!important}.replayer-mouse{width:18px;height:18px;border-radius:50%;background:rgba(220,40,40,.45);border:2px solid #b00;position:absolute;z-index:99999}</style></head><body><div id="root"></div></body></html>');
     await page.addScriptTag({ content: rrweb });
-    await page.evaluate(({ evs, w, h, spd }) => {
+    await page.evaluate(({ evs, w, h, spd, skip }) => {
       window.__rep = new rrweb.Replayer(evs, {
-        root: document.getElementById('root'), liveMode: false, skipInactive: true,
+        root: document.getElementById('root'), liveMode: false, skipInactive: skip,
         mouseTail: false, showWarning: false, showDebug: false, speed: spd, UNSAFE_replayCanvas: true,
       });
       const ifr = document.querySelector('.replayer-wrapper iframe');
@@ -293,15 +337,64 @@ export async function recordVideo(events, meta, outDir, { maxSeconds = 90, speed
       const wrap = document.querySelector('.replayer-wrapper');
       if (wrap) { wrap.style.transform = 'none'; wrap.style.position = 'fixed'; wrap.style.top = '0'; wrap.style.left = '0'; }
       window.__rep.play(0);
-    }, { evs: events, w: vw, h: vh, spd: speed });
-    // wait until playback finishes (poll) or cap
-    const deadline = Date.now() + activeMs / speed + 4000;
-    while (Date.now() < deadline) {
-      const done = await page.evaluate(() => { try { return window.__rep.getCurrentTime?.() >= (window.__rep.getMetaData?.()?.totalTime ?? 1e12) - 200; } catch { return false; } });
-      if (done) break;
-      await page.waitForTimeout(500);
+    }, { evs: events, w: vw, h: vh, spd: speed, skip: skipInactive });
+    // Idle gaps to jump over, in session ms relative to t0. Computed from the
+    // event stream, so collapsing is deterministic and fully known up front.
+    const gaps = [];
+    if (skipInactive) {
+      for (let i = 1; i < events.length; i++) {
+        const a = (events[i - 1].timestamp || t0) - t0;
+        const b = (events[i].timestamp || t0) - t0;
+        if (b - a >= idleCollapseMs && a >= 0 && b <= activeMs) gaps.push({ from: a, to: b });
+      }
+    }
+    const jumped = new Set();
+
+    // poll playback: sample video↔session time, jump idle, respect both budgets
+    const samples = [{ v: +((Date.now() - recStart) / 1000).toFixed(2), s: 0 }];
+    const wallMs = (maxWallSeconds != null ? maxWallSeconds * 1000 : activeMs / speed) + 4000;
+    const deadline = Date.now() + wallMs;
+    let wallBudgetHit = false;
+    while (true) {
+      if (Date.now() >= deadline) { wallBudgetHit = true; break; }
+      const st = await page.evaluate(() => {
+        try { return { t: window.__rep.getCurrentTime?.() ?? 0, total: window.__rep.getMetaData?.()?.totalTime ?? null }; }
+        catch { return null; }
+      });
+      if (st) {
+        const prev = samples[samples.length - 1];
+        samples.push({
+          v: +((Date.now() - recStart) / 1000).toFixed(2),
+          s: +(Math.max(prev.s, (st.t || 0) / 1000)).toFixed(2),   // playback only moves forward
+        });
+        if (st.total != null && st.t >= st.total - 200) break;
+        if (st.t >= activeMs - 200) break;
+        // sitting inside a known idle gap → jump to just before it ends, so the
+        // frozen screen is still visible but its real duration is not paid for
+        const g = gaps.find(x => !jumped.has(x.from) && st.t > x.from + 400 && st.t < x.to - idleKeepMs);
+        if (g) {
+          jumped.add(g.from);
+          const target = Math.max(g.from, g.to - idleKeepMs);
+          await page.evaluate(o => { try { window.__rep.play(o); } catch {} }, target);
+        }
+      }
+      await page.waitForTimeout(250);
     }
     await page.waitForTimeout(400);
+    // Partial coverage is partial coverage, whichever budget caused it: the
+    // wall-clock backstop OR the maxSeconds session cap. Never report a
+    // truncated render as if the whole session had been watched.
+    const sessionSeconds = +(((last - t0) || 0) / 1000).toFixed(2);
+    const renderedSessionSeconds = +(samples[samples.length - 1].s.toFixed(2));
+    fs.writeFileSync(path.join(outDir, 'timemap.json'), JSON.stringify({
+      speed, skipInactive, wallBudgetHit,
+      truncated: wallBudgetHit || renderedSessionSeconds < sessionSeconds - 2,
+      collapsedGaps: gaps.filter(g => jumped.has(g.from)).length,
+      videoSeconds: +((Date.now() - recStart) / 1000).toFixed(2),
+      sessionSeconds,
+      renderedSessionSeconds,
+      samples: thinSamples(samples),
+    }, null, 1));
     const video = page.video();
     await context.close(); // finalizes the webm
     if (video) {
@@ -312,6 +405,108 @@ export async function recordVideo(events, meta, outDir, { maxSeconds = 90, speed
     await browser.close();
   }
   return videoPath;
+}
+
+/**
+ * Drop samples that linear interpolation already predicts within `tolSec`.
+ * Constant-rate playback collapses to its endpoints; the jumps that matter —
+ * where idle was skipped — are always kept, because that is exactly where
+ * interpolation is most wrong.
+ */
+export function thinSamples(samples, { tolSec = 0.3, maxPoints = 400 } = {}) {
+  if (!Array.isArray(samples) || samples.length <= 2) return samples || [];
+  const out = [samples[0]];
+  let anchor = samples[0];
+  for (let i = 1; i < samples.length - 1; i++) {
+    const next = samples[i + 1];
+    const span = next.v - anchor.v;
+    const f = span > 0 ? (samples[i].v - anchor.v) / span : 0;
+    const interp = anchor.s + f * (next.s - anchor.s);
+    if (Math.abs(interp - samples[i].s) > tolSec) { out.push(samples[i]); anchor = samples[i]; }
+  }
+  out.push(samples[samples.length - 1]);
+  if (out.length <= maxPoints) return out;
+  const kept = [out[0]];
+  for (let i = 1; i < out.length - 1; i++) {
+    if (i % Math.ceil((out.length - 2) / (maxPoints - 2)) === 0) kept.push(out[i]);
+  }
+  kept.push(out[out.length - 1]);
+  return kept;
+}
+
+// ── video time ⇄ session time ────────────────────────────────────────────────
+// A vision model reports timestamps in VIDEO seconds. Everything a human then
+// does with them — opening the PostHog player, comparing against the behavioral
+// timeline, judging "the user was stuck for 50s" — needs SESSION seconds.
+
+export function readTimemap(dir) {
+  try { return JSON.parse(fs.readFileSync(path.join(dir, 'timemap.json'), 'utf8')); } catch { return null; }
+}
+
+/** Video second → session second, piecewise-linear over the recorded samples. */
+export function videoToSession(timemap, videoSec) {
+  const s = timemap?.samples;
+  if (!Array.isArray(s) || s.length < 2 || !Number.isFinite(videoSec)) return videoSec;
+  if (videoSec <= s[0].v) return s[0].s;
+  for (let i = 1; i < s.length; i++) {
+    if (videoSec <= s[i].v) {
+      const span = s[i].v - s[i - 1].v;
+      const f = span > 0 ? (videoSec - s[i - 1].v) / span : 0;
+      return Math.round((s[i - 1].s + f * (s[i].s - s[i - 1].s)) * 10) / 10;
+    }
+  }
+  // Past the last sample (the map stops ~a poll before the video does), continue
+  // at the LAST segment's local rate — never the overall rate, which a collapsed
+  // gap inflates absurdly (500s of session inside 0.3s of video) — and never
+  // beyond the session itself.
+  const a = s[s.length - 2], b = s[s.length - 1];
+  const rate = b.v > a.v ? (b.s - a.s) / (b.v - a.v) : 1;
+  const ceiling = Number.isFinite(timemap.sessionSeconds) ? timemap.sessionSeconds : Infinity;
+  return Math.round(Math.min(ceiling, b.s + (videoSec - b.v) * rate) * 10) / 10;
+}
+
+/** Session second → video second (inverse of videoToSession; same samples). */
+export function sessionToVideo(timemap, sessionSec) {
+  const s = timemap?.samples;
+  if (!Array.isArray(s) || s.length < 2 || !Number.isFinite(sessionSec)) return sessionSec;
+  if (sessionSec <= s[0].s) return s[0].v;
+  for (let i = 1; i < s.length; i++) {
+    if (sessionSec <= s[i].s) {
+      const span = s[i].s - s[i - 1].s;
+      const f = span > 0 ? (sessionSec - s[i - 1].s) / span : 0;
+      return Math.round((s[i - 1].v + f * (s[i].v - s[i - 1].v)) * 10) / 10;
+    }
+  }
+  return s[s.length - 1].v;
+}
+
+/** Deep link into PostHog's replay player at a given SESSION second. */
+export function replayUrl(rid, sessionSec = null) {
+  const { pid } = phAuth();
+  const t = Number.isFinite(sessionSec) ? `?t=${Math.max(0, Math.round(sessionSec))}` : '';
+  return `${PH_HOST}/project/${pid}/replay/${rid}${t}`;
+}
+
+/**
+ * Human-readable notes about where playback compressed real time away.
+ *
+ * These spans are exactly the moments that matter most in replay analysis: a
+ * long idle gap collapsed into a fraction of a second is a user sitting on a
+ * frozen screen. Handing the model this list restores a signal that idle
+ * compression would otherwise delete from the video.
+ */
+export function describeTimemap(timemap, { minSessionGapSec = 5 } = {}) {
+  const s = timemap?.samples;
+  if (!Array.isArray(s) || s.length < 2) return [];
+  const speed = timemap.speed || 1;
+  const notes = [];
+  for (let i = 1; i < s.length; i++) {
+    const dv = s[i].v - s[i - 1].v, ds = s[i].s - s[i - 1].s;
+    if (ds < minSessionGapSec || dv <= 0) continue;
+    if (ds / dv < speed * 2.5) continue;      // normal playback, not a collapsed span
+    notes.push(`video ${s[i - 1].v.toFixed(1)}–${s[i].v.toFixed(1)}s covers session ${s[i - 1].s.toFixed(0)}–${s[i].s.toFixed(0)}s — ${ds.toFixed(0)}s of near-zero activity compressed (user idle, waiting, or stuck on a frozen screen)`);
+  }
+  return notes;
 }
 
 export async function renderFrames(events, meta, outDir, { maxFrames = 8 } = {}) {

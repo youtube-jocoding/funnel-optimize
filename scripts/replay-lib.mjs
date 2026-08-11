@@ -188,13 +188,27 @@ export function buildTimeline(events) {
 }
 
 export function assertExternalVideoPrivacy(events) {
-  const serialized = JSON.stringify(events);
   const unsafe = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|(?:19|20)\d{2}년\s*\d{1,2}월\s*\d{1,2}일|\b01[016789][- .]?\d{3,4}[- .]?\d{4}\b|https?:\/\/[^"\\\s]+[?#][^"\\\s]+/i;
-  if (unsafe.test(serialized)) throw new Error('privacy_gate_rejected');
+  const assertSafeText = value => {
+    if (typeof value === 'string' && unsafe.test(value)) throw new Error('privacy_gate_rejected');
+  };
+  const inspectNode = node => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 2 && /^(?:script|style)$/i.test(node.tagName || '')) return;
+    if (node.type === 3) assertSafeText(node.textContent);
+    if (node.type === 2) assertSafeText(node.attributes?.value);
+    for (const child of node.childNodes || []) inspectNode(child);
+  };
   for (const e of events) {
-    if (e.type !== 3 || e.data?.source !== 5 || e.data?.text == null) continue;
-    const value = String(e.data.text);
-    if (value && !/^[*•\s]+$/.test(value)) throw new Error('privacy_gate_rejected');
+    if (e.type === 2) inspectNode(e.data?.node);
+    if (e.type === 3 && e.data?.source === 0) {
+      for (const added of e.data.adds || []) inspectNode(added?.node);
+      for (const changed of e.data.texts || []) assertSafeText(changed?.value);
+    }
+    if (e.type === 3 && e.data?.source === 5 && e.data?.text != null) {
+      const value = String(e.data.text);
+      if (value && !/^[*•\s]+$/.test(value)) throw new Error('privacy_gate_rejected');
+    }
   }
 }
 

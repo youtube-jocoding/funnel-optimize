@@ -291,8 +291,11 @@ test('external-video privacy gate strips identifiers and rejects private replay 
     { type: 3, data: { source: 5, text: 'raw input' } },
   ]), /privacy_gate_rejected/);
   assert.throws(() => assertExternalVideoPrivacy([
-    { type: 2, data: { text: 'person@example.com' } },
+    { type: 2, data: { node: { type: 0, childNodes: [{ type: 3, textContent: 'person@example.com' }] } } },
   ]), /privacy_gate_rejected/);
+  assert.doesNotThrow(() => assertExternalVideoPrivacy([
+    { type: 4, data: { href: 'https://fortunedoge.chat/?utm_source=meta&fbclid=ad-click-id' } },
+  ]), 'navigation metadata is scrubbed before prompting and is not rendered into the replay pixels');
 
   const prompt = perSessionPrompt({
     ...REC,
